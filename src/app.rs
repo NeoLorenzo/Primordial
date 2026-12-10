@@ -70,10 +70,12 @@ fn screen_to_world(
 ) -> [f32; 2] {
     let dx = (px[0] - viewport[0] * 0.5) / cam_zoom;
     let dy = (px[1] - viewport[1] * 0.5) / cam_zoom;
-    [
-        (cam_center[0] + dx).rem_euclid(WORLD_SIZE),
-        (cam_center[1] + dy).rem_euclid(WORLD_SIZE),
-    ]
+    [cam_center[0] + dx, cam_center[1] + dy]
+}
+
+fn fit_dish_zoom(viewport: [f32; 2]) -> f32 {
+    let min_dim = viewport[0].min(viewport[1]).max(200.0);
+    (min_dim / (DISH_RADIUS * 2.22)).clamp(0.16, 4.0)
 }
 
 impl App {
@@ -82,8 +84,8 @@ impl App {
             gpu: None,
             initial_cells,
             seed,
-            cam_center: [WORLD_SIZE * 0.5, WORLD_SIZE * 0.5],
-            cam_zoom: 0.85,
+            cam_center: DISH_CENTER,
+            cam_zoom: 0.42,
             lens_mode: 0,
             show_fields: 1.0,
             glow_intensity: 1.0,
@@ -192,6 +194,7 @@ impl App {
             viewport: vp,
             zoom: self.cam_zoom,
             world_size: WORLD_SIZE,
+            dish_radius: DISH_RADIUS,
             time: gpu.sim.params.time,
             lens_mode: self.lens_mode,
             field_res: FIELD_RES,
@@ -204,8 +207,12 @@ impl App {
             glow_intensity: self.glow_intensity,
             show_bonds: self.show_bonds,
             brush_active: if self.right_dragging { 1.0 } else { 0.0 },
-            _pad: 0.0,
-            brush_pos_rad: [brush_world[0], brush_world[1], self.brush_radius, 0.0],
+            brush_pos_rad: [
+                brush_world[0],
+                brush_world[1],
+                self.brush_radius,
+                gpu.sim.params.lamp_angle,
+            ],
         };
 
         let mut encoder = gpu
@@ -232,9 +239,9 @@ impl App {
                     egui::Color32::from_rgba_unmultiplied(70, 125, 155, 95),
                 ));
 
-            egui::Window::new("PRIMORDIAL  •  Phase 2")
+            egui::Window::new("PRIMORDIAL  •  Sealed Petri Dish")
                 .default_pos([14.0, 14.0])
-                .default_width(305.0)
+                .default_width(312.0)
                 .resizable(false)
                 .collapsible(true)
                 .open(&mut self.hud_open)
@@ -313,13 +320,62 @@ impl App {
                             ));
                             ui.end_row();
 
-                            ui.label("Births / Deaths / Soup");
+                            ui.label("Births / Deaths");
                             ui.label(format!(
-                                "+{} / -{}  |  {:.0}",
-                                self.stats.births, self.stats.deaths, self.stats.total_nutrients
+                                "+{} / -{}",
+                                self.stats.births, self.stats.deaths
                             ));
                             ui.end_row();
                         });
+
+                    // Closed-dish Conservation of Matter bar (Biomass + Minerals + Organics = Total)
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.small("Conserved Dish Mass:");
+                        ui.strong(format!("{:.0}", self.stats.total_mass));
+                    });
+                    let tot_m = self.stats.total_mass.max(1.0);
+                    let (mrect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 9.0),
+                        egui::Sense::hover(),
+                    );
+                    let mp = ui.painter();
+                    let mw = mrect.width();
+                    let mut mx = mrect.min.x;
+                    for (frac, col) in [
+                        (
+                            self.stats.total_biomass / tot_m,
+                            egui::Color32::from_rgb(55, 230, 155),
+                        ),
+                        (
+                            self.stats.total_organics / tot_m,
+                            egui::Color32::from_rgb(245, 175, 50),
+                        ),
+                        (
+                            self.stats.total_minerals / tot_m,
+                            egui::Color32::from_rgb(55, 165, 205),
+                        ),
+                    ] {
+                        let sw = (frac * mw).max(0.0);
+                        mp.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(mx, mrect.min.y),
+                                egui::vec2(sw, mrect.height()),
+                            ),
+                            0.0,
+                            col,
+                        );
+                        mx += sw;
+                    }
+                    ui.small(format!(
+                        "Bio {:.0} ({:.0}%) • Org {:.0} ({:.0}%) • Min {:.0} ({:.0}%)",
+                        self.stats.total_biomass,
+                        (self.stats.total_biomass / tot_m) * 100.0,
+                        self.stats.total_organics,
+                        (self.stats.total_organics / tot_m) * 100.0,
+                        self.stats.total_minerals,
+                        (self.stats.total_minerals / tot_m) * 100.0,
+                    ));
 
                     // Live expressed cellular role breakdown bar
                     ui.add_space(4.0);
@@ -426,7 +482,7 @@ impl App {
                         if ui.button("🔬 Find Biggest Organism").clicked() {
                             locate_biggest = true;
                         }
-                        if ui.button("Reset View").clicked() {
+                        if ui.button("Fit Dish").clicked() {
                             center_reset = true;
                         }
                     });
@@ -436,7 +492,7 @@ impl App {
                     ui.horizontal(|ui| {
                         for (id, name) in [
                             (0u32, "Microscope"),
-                            (1, "Soup"),
+                            (1, "Chemistry"),
                             (2, "Roles"),
                             (3, "ATP Flow"),
                         ] {
@@ -458,15 +514,22 @@ impl App {
                     );
 
                     ui.separator();
-                    ui.collapsing("Environment & Morphogenesis", |ui| {
+                    ui.collapsing("Lamp & Physics (Closed Dish)", |ui| {
                         ui.add(
                             egui::Slider::new(&mut gpu.sim.params.light_intensity, 0.0..=2.2)
-                                .text("Sunlight"),
+                                .text("Lamp Brightness"),
                         );
                         ui.add(
-                            egui::Slider::new(&mut gpu.sim.params.nutrient_inflow, 0.0..=3.0)
-                                .text("Vent Nutrients"),
+                            egui::Slider::new(
+                                &mut gpu.sim.params.lamp_angle,
+                                -std::f32::consts::PI..=std::f32::consts::PI,
+                            )
+                            .text("Lamp Angle"),
                         );
+                        let mut dn = gpu.sim.params.day_night_cycle != 0;
+                        if ui.checkbox(&mut dn, "Day / Night Cycle").changed() {
+                            gpu.sim.params.day_night_cycle = u32::from(dn);
+                        }
                         ui.add(
                             egui::Slider::new(&mut gpu.sim.params.mutation_scale, 0.0..=3.0)
                                 .text("Mutation Rate"),
@@ -484,13 +547,12 @@ impl App {
                         );
                     });
 
-                    ui.collapsing("Petri Brush (Right-Drag)", |ui| {
+                    ui.collapsing("Pipette (Right-Drag)", |ui| {
                         ui.horizontal(|ui| {
                             for (id, name) in [
-                                (1u32, "Nutrients"),
-                                (2, "Toxin"),
-                                (3, "Light"),
-                                (4, "Purify"),
+                                (1u32, "Drop Organics"),
+                                (2, "Drop Minerals"),
+                                (3, "Spotlight"),
                             ] {
                                 if ui.selectable_label(self.brush_mode == id, name).clicked() {
                                     self.brush_mode = id;
@@ -499,7 +561,7 @@ impl App {
                         });
                         ui.add(
                             egui::Slider::new(&mut self.brush_radius, 20.0..=220.0)
-                                .text("Brush Radius"),
+                                .text("Pipette Radius"),
                         );
                     });
 
@@ -688,8 +750,8 @@ impl App {
             self.follow_selected = false;
         }
         if center_reset {
-            self.cam_center = [WORLD_SIZE * 0.5, WORLD_SIZE * 0.5];
-            self.cam_zoom = (vp[0].max(vp[1]) / WORLD_SIZE).max(0.75) * 1.04;
+            self.cam_center = DISH_CENTER;
+            self.cam_zoom = fit_dish_zoom(vp);
             self.follow_selected = false;
         }
         if clear_selection {
@@ -750,6 +812,8 @@ impl ApplicationHandler for App {
         .expect("request_device failed");
 
         let size = window.inner_size();
+        self.cam_center = DISH_CENTER;
+        self.cam_zoom = fit_dish_zoom([size.width.max(1) as f32, size.height.max(1) as f32]);
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -822,10 +886,10 @@ impl ApplicationHandler for App {
                     let dx = new_px[0] - self.cursor_px[0];
                     let dy = new_px[1] - self.cursor_px[1];
                     self.left_drag_dist += (dx * dx + dy * dy).sqrt();
-                    self.cam_center[0] =
-                        (self.cam_center[0] - dx / self.cam_zoom).rem_euclid(WORLD_SIZE);
-                    self.cam_center[1] =
-                        (self.cam_center[1] - dy / self.cam_zoom).rem_euclid(WORLD_SIZE);
+                    self.cam_center[0] = (self.cam_center[0] - dx / self.cam_zoom)
+                        .clamp(DISH_CENTER[0] - DISH_RADIUS * 1.35, DISH_CENTER[0] + DISH_RADIUS * 1.35);
+                    self.cam_center[1] = (self.cam_center[1] - dy / self.cam_zoom)
+                        .clamp(DISH_CENTER[1] - DISH_RADIUS * 1.35, DISH_CENTER[1] + DISH_RADIUS * 1.35);
                     self.follow_selected = false;
                 }
                 self.cursor_px = new_px;
@@ -873,12 +937,13 @@ impl ApplicationHandler for App {
                 let vp = [gpu.config.width as f32, gpu.config.height as f32];
                 let before = screen_to_world(self.cam_center, self.cam_zoom, self.cursor_px, vp);
                 let factor = (1.14f32).powf(scroll);
-                let min_zoom = (vp[0].max(vp[1]) / WORLD_SIZE) * 1.02;
-                self.cam_zoom = (self.cam_zoom * factor).clamp(min_zoom, 36.0);
+                self.cam_zoom = (self.cam_zoom * factor).clamp(0.16, 36.0);
                 let dx = (self.cursor_px[0] - vp[0] * 0.5) / self.cam_zoom;
                 let dy = (self.cursor_px[1] - vp[1] * 0.5) / self.cam_zoom;
-                self.cam_center[0] = (before[0] - dx).rem_euclid(WORLD_SIZE);
-                self.cam_center[1] = (before[1] - dy).rem_euclid(WORLD_SIZE);
+                self.cam_center[0] = (before[0] - dx)
+                    .clamp(DISH_CENTER[0] - DISH_RADIUS * 1.35, DISH_CENTER[0] + DISH_RADIUS * 1.35);
+                self.cam_center[1] = (before[1] - dy)
+                    .clamp(DISH_CENTER[1] - DISH_RADIUS * 1.35, DISH_CENTER[1] + DISH_RADIUS * 1.35);
             }
             WindowEvent::KeyboardInput { event, .. }
                 if !ui_wants_keyboard && event.state == ElementState::Pressed =>

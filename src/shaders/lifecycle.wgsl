@@ -1,4 +1,4 @@
-// Phase 2 lock-free GPU lifecycle: reclaim dead slots -> tissue-bonded mitosis OR mutated spore budding -> clamp stack.
+// Exact zero-sum GPU mitosis & spore budding inside the circular glass Petri dish.
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read_write> cells: array<CellState>;
@@ -15,14 +15,12 @@ fn mutate_genome(parent: Genome, seed_in: u32, mut_scale: f32) -> Genome {
     let jump = select(1.0, 2.6, rand01(&seed) < 0.06);
     let r = base_rate * jump;
 
-    // Baseline metabolism (normalized simplex)
     var bm = g.base_metab + vec4<f32>(
         rand_normal(&seed), rand_normal(&seed), rand_normal(&seed), rand_normal(&seed)
     ) * (r * 0.7);
     bm = max(bm, vec4<f32>(0.02));
     g.base_metab = bm / max(bm.x + bm.y + bm.z + bm.w, 0.001);
 
-    // Developmental gene regulation matrices
     g.reg_edge = clamp(
         g.reg_edge + vec4<f32>(
             rand_normal(&seed), rand_normal(&seed), rand_normal(&seed), rand_normal(&seed)
@@ -38,7 +36,6 @@ fn mutate_genome(parent: Genome, seed_in: u32, mut_scale: f32) -> Genome {
         vec4<f32>(1.6),
     );
 
-    // Body-plan & size genes [max_size_norm, adhesion_prob, max_bonds_norm, split_angle]
     g.morpho_genes = vec4<f32>(
         clamp(g.morpho_genes.x + rand_normal(&seed) * r * 0.85, 0.0, 1.0),
         clamp(g.morpho_genes.y + rand_normal(&seed) * r * 0.80, 0.0, 1.0),
@@ -46,7 +43,6 @@ fn mutate_genome(parent: Genome, seed_in: u32, mut_scale: f32) -> Genome {
         clamp(g.morpho_genes.w + rand_normal(&seed) * r * 0.90, -1.0, 1.0),
     );
 
-    // Tissue mechanics [bond_stiffness, crosslink_drive, vascular_share, spore_threshold]
     g.tissue_genes = clamp(
         g.tissue_genes + vec4<f32>(
             rand_normal(&seed), rand_normal(&seed), rand_normal(&seed), rand_normal(&seed)
@@ -55,7 +51,6 @@ fn mutate_genome(parent: Genome, seed_in: u32, mut_scale: f32) -> Genome {
         vec4<f32>(1.0),
     );
 
-    // Micro-brain steering & behavior
     g.steer_w = clamp(
         g.steer_w + vec4<f32>(
             rand_normal(&seed), rand_normal(&seed), rand_normal(&seed), rand_normal(&seed)
@@ -122,22 +117,17 @@ fn spawn_mitosis(@builtin(global_invocation_id) gid: vec3<u32>) {
         && p_bonds.count < MAX_BONDS
         && (rand01(&seed) < parent_g.morpho_genes.y);
 
-    // Somatic tissue growth is clonal (same DNA inside one organism!);
-    // Dispersal spores & solitary divisions carry full evolutionary mutations!
     var child_g = parent_g;
     if (!stay_bonded) {
         child_g = mutate_genome(parent_g, seed, params.mutation_scale);
     }
 
-    let mitosis_cost = 0.14 * (parent.radius / 3.5);
-    let avail = max(parent.energy - mitosis_cost, 0.5);
-    // Giant stem cells bud off compact agile spores (35% energy) while keeping their core (65%);
-    // Tissue growth splits ~50/50!
-    let child_frac = select(select(0.50, 0.36, parent.radius > 5.2), 0.48, stay_bonded);
-    let child_energy = avail * child_frac;
-    let parent_energy = avail * (1.0 - child_frac);
+    // Exact zero-sum biomass conservation across parent -> parent + child!
+    let total_m = parent.energy;
+    let child_frac = select(select(0.48, 0.36, parent.radius > 5.2), 0.48, stay_bonded);
+    let child_energy = total_m * child_frac;
+    let parent_energy = total_m - child_energy;
 
-    // Budding angle encoded in DNA creates filaments, spirals, rosettes, or sheets
     let angle_offset = parent_g.morpho_genes.w * 2.35 + (rand01(&seed) - 0.5) * 0.25;
     let bud_angle = parent.angle + angle_offset;
     let axis = vec2<f32>(cos(bud_angle), sin(bud_angle));
@@ -147,7 +137,7 @@ fn spawn_mitosis(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sep = (parent_r + child_r) * select(0.88, 0.92, stay_bonded);
 
     var child = parent;
-    child.pos = wrap_pos(parent.pos + axis * sep, params.world_size);
+    child.pos = clamp_inside_dish(parent.pos + axis * sep, params.world_size, params.dish_radius - child_r - 2.0);
     child.vel = parent.vel + axis * select(11.0, 2.5, stay_bonded);
     child.angle = bud_angle;
     child.radius = child_r;
@@ -162,13 +152,11 @@ fn spawn_mitosis(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if (stay_bonded) {
-        // Bidirectional tissue bond (race-free: child_idx is newly popped!)
         p_bonds.peers[p_bonds.count] = child_idx;
         p_bonds.count = p_bonds.count + 1u;
         c_bonds.peers[0u] = idx;
         c_bonds.count = 1u;
 
-        // Inherit organism_id & establish head-to-tail morphogen A gradient!
         child.organism_id = parent.organism_id;
         child.generation = parent.generation;
         let polarity_shift = parent_g.behavior_w.w * 0.28;
@@ -180,7 +168,6 @@ fn spawn_mitosis(@builtin(global_invocation_id) gid: vec3<u32>) {
         );
         child.state_flags = (1u << 8u);
     } else {
-        // Dispersal spore: fresh unique organism_id & next evolutionary generation!
         child.organism_id = pcg_hash(child_idx ^ (params.tick * 747796405u + 1337u));
         child.generation = parent.generation + 1u;
         child.morph = vec4<f32>(0.5, 0.0, 0.0, 0.5);
@@ -190,7 +177,7 @@ fn spawn_mitosis(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c_expr = express_phenotype(child_g, c_bonds.count, child.morph.x);
     child.color_tint = expressed_to_color(c_expr, 0.85);
 
-    parent.pos = wrap_pos(parent.pos - axis * (sep * 0.25), params.world_size);
+    parent.pos = clamp_inside_dish(parent.pos - axis * (sep * 0.25), params.world_size, params.dish_radius - parent_r - 2.0);
     parent.vel = parent.vel - axis * select(2.5, 1.5, stay_bonded);
     parent.radius = parent_r;
     parent.energy = parent_energy;

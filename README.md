@@ -1,28 +1,31 @@
 # Primordial
 
-A GPU-accelerated 2D emergent cellular life & multicellular morphogenesis simulation built in **Rust + `wgpu`**.
+A GPU-accelerated 2D emergent cellular life & multicellular morphogenesis simulation inside a **sealed circular glass Petri dish**, built in **Rust + `wgpu`**.
+
+![Full Sealed Glass Petri Dish](docs/macro.png)
 
 ![Close-up Multicellular Tissue View](docs/closeup.png)
 
-![Macro Multicellular Ecosystem View](docs/macro.png)
-
-Every agent is a minimal living cell carrying a compact, mutable genome inside a continuous physical and chemical soup. There is no artificial fitness function and no hardcoded predator-prey game — bigger macro-cells, tissue adhesion, internal vascular ATP sharing, developmental gene differentiation, and multicellular body plans emerge directly from physics and thermodynamics running 100% on the GPU.
+Every agent is a minimal living cell carrying a compact, mutable genome inside a closed physical and chemical Petri dish. **Light is the only external input** — total carbon/matter inside the glass dish is strictly conserved and cycles continuously between **Inorganic Minerals (CO₂)**, **Living Biomass**, and **Organic Detritus**. Bigger macro-cells, tissue adhesion, internal vascular ATP sharing, developmental gene differentiation, and multicellular body plans emerge directly from physics and thermodynamics running 100% on the GPU.
 
 ## Performance (RTX 4070 Laptop GPU, Vulkan)
 
-- **54,000 – 76,000 live cells + 27,000+ active tissue bonds + 512×512 chemical fields:** `3.62 ms/tick` (**276 ticks/sec**)
-- **Single-cell soup baseline (30k–64k cells):** `1.21 ms/tick` (**826 ticks/sec**)
+- **Sealed Petri Dish (30k – 42k live cells + 18,000+ active tissue bonds + 512×512 closed-mass diffusion):** `2.02 ms/tick` (**495 ticks/sec**)
+- **Heavy multicellular stress test (54k – 76k cells + 27k bonds):** `3.62 ms/tick` (**276 ticks/sec**)
 
-## Architecture (Phase 2 — Morphogenesis & Multicellularity)
+## Architecture (Sealed Circular Petri Dish & Morphogenesis)
 
+- **Closed-Dish Conservation of Matter (No Infinite Nutrient Wells):**
+  - Exact symmetric pairwise diffusion with reflective Neumann boundaries at the curved glass Petri dish rim — zero mass leaks out, zero magic evaporation, zero nutrient vents.
+  - **Autotrophs (Photosynthesis):** Light + Inorganic Minerals → Living Biomass.
+  - **Respiration & Lysis:** Cellular upkeep returns carbon to Inorganic Minerals; cell death returns 100% of remaining biomass to Organic Detritus.
+  - **Decomposers (Chemotrophy):** Organic Detritus → Living Biomass + recycled Inorganic Minerals.
 - **100% GPU-Resident Compute Pipeline (`WGSL`):**
-  - Uniform GPU spatial hash grid (`64 × 64` buckets, parallel counting sort + prefix sum) for $O(1)$ soft-body collisions and kin sensing across up to **131,072 cells**.
-  - **Fixed-stride GPU Tissue Bond Graph** (up to 6 flexible spring-damper bonds per cell) with clonal parent-daughter adhesion at mitosis, race-free mutual-handshake kin cross-linking (forming closed rings, rosettes, and epithelial sheets), and mutated dispersal spore budding.
-  - **Gap-Junction Vascular ATP Sharing:** Bonded cells pipe energy down concentration gradients across tissue bridges, enabling true division of labor between harvesting, swimming, and core storage cells.
-  - **Developmental Gene Regulation & Morphogens:** Every cell in a multicellular body shares the exact same DNA and dynamically expresses its role (*Photosynthesis*, *Chemotrophy*, *Cilia/Motility*, *Core Storage / Cell Wall*) from its local bond topology and internal morphogen gradient.
-  - **Kleiber-Law Size Scaling:** Genomes evolve cell size from tiny agile spores (`r ≈ 2.0`) up to giant energy-storing macro/stem cells (`r ≈ 9.5+`).
-- **Darkfield / Fluorescence Microscope Renderer:**
-  - Procedural organic membranes with Fresnel rim lighting, pulsing nuclei & vacuoles, undulating flagella on exposed swimmers, and luminous cytoplasmic bridges with animated ATP pulses flowing along the vascular network.
+  - Uniform GPU spatial hash grid (`64 × 64` buckets, parallel counting sort + prefix sum) for $O(1)$ soft-body collisions inside the circular glass wall across up to **131,072 cells**.
+  - **Fixed-stride GPU Tissue Bond Graph** (up to 6 flexible spring-damper bonds per cell) with clonal parent-daughter adhesion at mitosis, race-free mutual-handshake kin cross-linking, and mutated dispersal spore budding.
+  - **Gap-Junction Vascular ATP Sharing** & **Developmental Gene Regulation** (same DNA expresses *Photosynthesis*, *Chemotrophy*, *Cilia/Motility*, or *Core Storage* from bond topology and morphogen gradients).
+- **Darkfield Glass Petri Dish Renderer:**
+  - Borosilicate glass rim with lamp-angled specular glints, inner liquid meniscus, unrestricted full zoom-out to frame the whole dish on the microscope stage, and glowing internal cytoplasmic bridges with animated ATP pulses.
 
 ## Running
 

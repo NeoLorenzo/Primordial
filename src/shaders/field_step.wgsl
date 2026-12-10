@@ -1,4 +1,7 @@
-// Chemical field diffusion, organic sunlight caustics, hydrothermal nutrient vents, and user brush.
+// Sealed Circular Glass Petri Dish Chemical Diffusion:
+// - ZERO infinite nutrient wells, ZERO magic evaporation!
+// - Exact symmetric pairwise flux with reflective Neumann boundary at the circular glass rim!
+// - Channels: x = Lamp Light, y = Inorganic Minerals/CO2 (conserved), z = Organic Detritus (conserved), w = Pheromone
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> fields_in: array<vec4<f32>>;
@@ -15,77 +18,71 @@ fn field_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r = i32(res);
     let idx = gid.y * res + gid.x;
 
-    let xm = u32((x - 1 + r) % r);
-    let xp = u32((x + 1) % r);
-    let ym = u32((y - 1 + r) % r);
-    let yp = u32((y + 1) % r);
+    // Clear atomic deltas unconditionally
+    let d_min = f32(atomicExchange(&field_delta[idx * 4u + 1u], 0)) / FP_SCALE;
+    let d_org = f32(atomicExchange(&field_delta[idx * 4u + 2u], 0)) / FP_SCALE;
+    let d_phr = f32(atomicExchange(&field_delta[idx * 4u + 3u], 0)) / FP_SCALE;
+
+    // Pixels outside the circular glass Petri dish stay strictly empty
+    if (!pixel_inside_dish(x, y, r, params.world_size, params.dish_radius)) {
+        fields_out[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
 
     let c = fields_in[idx];
-    let n = fields_in[ym * res + gid.x];
-    let s = fields_in[yp * res + gid.x];
-    let w = fields_in[gid.y * res + xm];
-    let e = fields_in[gid.y * res + xp];
 
-    let lap = (n + s + w + e) * 0.25 - c;
+    // Exact mass-conserving pairwise diffusion flux (zero flux across glass rim!)
+    var flux = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    if (pixel_inside_dish(x - 1, y, r, params.world_size, params.dish_radius)) {
+        flux += fields_in[gid.y * res + u32(x - 1)] - c;
+    }
+    if (pixel_inside_dish(x + 1, y, r, params.world_size, params.dish_radius)) {
+        flux += fields_in[gid.y * res + u32(x + 1)] - c;
+    }
+    if (pixel_inside_dish(x, y - 1, r, params.world_size, params.dish_radius)) {
+        flux += fields_in[u32(y - 1) * res + gid.x] - c;
+    }
+    if (pixel_inside_dish(x, y + 1, r, params.world_size, params.dish_radius)) {
+        flux += fields_in[u32(y + 1) * res + gid.x] - c;
+    }
 
-    // Consume and clear fixed-point atomic deltas from sim_step
-    let d_nutr = f32(atomicExchange(&field_delta[idx * 4u + 1u], 0)) / FP_SCALE;
-    let d_pher = f32(atomicExchange(&field_delta[idx * 4u + 2u], 0)) / FP_SCALE;
-    let d_toxn = f32(atomicExchange(&field_delta[idx * 4u + 3u], 0)) / FP_SCALE;
+    let diff = clamp(params.diffusion_rate, 0.0, 0.22);
+    // Minerals diffuse faster (small CO2/salt ions); organic detritus diffuses slower (heavy molecules)
+    var minerals = max(c.y + flux.y * (diff * 0.85) + d_min, 0.0);
+    var organics = max(c.z + flux.z * (diff * 0.42) + d_org, 0.0);
+    var pher = clamp((c.w + flux.w * (diff * 0.90) + d_phr) * 0.985, 0.0, 4.0);
 
-    // World coordinates in [0, 1]
-    let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / f32(res);
-    let world_pos = uv * params.world_size;
+    // Realistic microscope condenser / windowsill lamp illumination (ONLY external energy input!)
+    let world_pos = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) * (params.world_size / f32(res));
+    let rel = (world_pos - dish_center_vec(params.world_size)) / params.dish_radius;
+    let lamp_dir = vec2<f32>(cos(params.lamp_angle), sin(params.lamp_angle));
+    let proj = dot(rel, lamp_dir); // -1 on shaded rim .. +1 on sunlit rim
+    // Natural bright sunlit crescent tapering smoothly to a dim shaded region
+    var light = smoothstep(-0.82, 0.72, proj) * 0.92 + 0.08;
+    // Slight condenser focus brightening toward interior
+    light *= 1.0 - dot(rel, rel) * 0.14;
+    if (params.day_night_cycle != 0u) {
+        let cycle = 0.5 + 0.5 * sin(params.time * 0.075);
+        light *= 0.10 + 0.90 * cycle;
+    }
 
-    // 1. Drifting organic sunlight pools (2D periodic harmonics -> seamless on torus!)
-    let tau = 6.2831853;
-    let t = params.time * 0.045;
-    let p = uv * tau;
-    let w1 = sin(p.x * 1.0 + t * 0.7) * cos(p.y * 1.0 - t * 0.5);
-    let w2 = sin(p.x * 2.0 - p.y * 1.0 + t * 1.1) * 0.55;
-    let w3 = cos(p.x * 1.0 + p.y * 2.0 - t * 0.85) * 0.45;
-    let raw_light = (w1 + w2 + w3) * 0.34 + 0.48;
-    // Create distinct bright photosynthetic oases and deep twilight/dark zones
-    var light = smoothstep(0.18, 0.86, raw_light);
-
-    // 2. Dissolved nutrients: slow diffusion + gentle decay + deep dark-zone hydrothermal vents
-    let diff = params.diffusion_rate;
-    var nutr = c.y + lap.y * (diff * 0.55) + d_nutr;
-    // Dark zones have subtle deep-sea vents so chemotrophs thrive in the shadows
-    let vent_wave = sin(p.x * 3.0 + p.y * 2.0) * cos(p.y * 3.0 - p.x * 1.0);
-    let vent = smoothstep(0.55, 0.95, vent_wave) * (1.0 - light * 0.75) * 0.0042 * params.nutrient_inflow;
-    let ambient = 0.00018 * params.nutrient_inflow;
-    nutr = clamp((nutr + vent + ambient) * 0.9994, 0.0, 8.0);
-
-    // 3. Pheromone / chemical signal: faster diffusion, crisp trails, medium decay
-    var pher = clamp((c.z + lap.z * (diff * 0.95) + d_pher) * 0.986, 0.0, 4.0);
-
-    // 4. Metabolic waste / toxins: medium diffusion, decays slowly into trace nutrients
-    let toxin_decay = c.w * 0.008;
-    var toxn = clamp(c.w + lap.w * (diff * 0.75) + d_toxn - toxin_decay, 0.0, 4.0);
-    nutr = min(nutr + toxin_decay * 0.12, 8.0);
-
-    // Interactive microscope brush
+    // Interactive pipette (adds real drops of organics/minerals, or aims a temporary spotlight)
     if (params.brush_mode != 0u) {
         let bpos = params.brush_pos_rad_str.xy;
         let brad = max(params.brush_pos_rad_str.z, 4.0);
         let bstr = params.brush_pos_rad_str.w;
-        let bd = wrap_delta(world_pos - bpos, params.world_size);
-        let dist = length(bd);
+        let dist = length(world_pos - bpos);
         if (dist < brad) {
             let falloff = smoothstep(brad, 0.0, dist) * bstr;
             if (params.brush_mode == 1u) {
-                nutr = min(nutr + falloff * 0.35, 8.0);
+                organics += falloff * 0.28;
             } else if (params.brush_mode == 2u) {
-                toxn = min(toxn + falloff * 0.45, 4.0);
+                minerals += falloff * 0.28;
             } else if (params.brush_mode == 3u) {
-                light = min(light + falloff * 0.8, 1.5);
-            } else if (params.brush_mode == 4u) {
-                toxn = max(toxn - falloff * 0.6, 0.0);
-                pher = max(pher - falloff * 0.6, 0.0);
+                light = min(light + falloff * 0.95, 1.5);
             }
         }
     }
 
-    fields_out[idx] = vec4<f32>(light, nutr, pher, toxn);
+    fields_out[idx] = vec4<f32>(light, minerals, organics, pher);
 }

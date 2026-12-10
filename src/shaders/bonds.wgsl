@@ -1,4 +1,4 @@
-// Race-free GPU kin cross-linking (enables closed rings, rosettes, hexagonal sheets, and hollow spheres!).
+// Non-wrapping Euclidean GPU kin cross-linking inside the circular Petri dish.
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> cells: array<CellState>;
@@ -26,7 +26,6 @@ fn bond_propose(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (c.alive != 1u) { return; }
 
     let g = genomes[idx];
-    // Cross-linking only activates if the genome encodes crosslink drive (> 0.25) and has bond room
     if (g.tissue_genes.y < 0.25) { return; }
     let max_b = cell_max_bonds(g);
     let my_b = bonds[idx];
@@ -38,13 +37,16 @@ fn bond_propose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cx = i32(clamp(floor(c.pos.x * gscale), 0.0, f32(gdim - 1)));
     let cy = i32(clamp(floor(c.pos.y * gscale), 0.0, f32(gdim - 1)));
 
+    let min_x = max(cx - 1, 0);
+    let max_x = min(cx + 1, gdim - 1);
+    let min_y = max(cy - 1, 0);
+    let max_y = min(cy + 1, gdim - 1);
+
     var best_j = INVALID_CELL;
     var best_d2: f32 = 1e9;
 
-    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-        let ny = ((cy + dy) % gdim + gdim) % gdim;
-        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-            let nx = ((cx + dx) % gdim + gdim) % gdim;
+    for (var ny: i32 = min_y; ny <= max_y; ny = ny + 1) {
+        for (var nx: i32 = min_x; nx <= max_x; nx = nx + 1) {
             let bucket = u32(ny * gdim + nx);
             let start = grid_offsets[bucket];
             let count = min(grid_counts[bucket], 48u);
@@ -61,7 +63,7 @@ fn bond_propose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (jb.count >= cell_max_bonds(gj) || jb.count >= MAX_BONDS) { continue; }
                 if (already_bonded(my_b, j)) { continue; }
 
-                let d = wrap_delta(cj.pos - c.pos, ws);
+                let d = cj.pos - c.pos;
                 let d2 = dot(d, d);
                 let max_d = (c.radius + cj.radius) * 1.48;
                 if (d2 < max_d * max_d && d2 < best_d2) {
@@ -83,7 +85,6 @@ fn bond_accept(@builtin(global_invocation_id) gid: vec3<u32>) {
     let j = proposals[idx];
     if (j == INVALID_CELL || j >= params.max_cells) { return; }
 
-    // Mutual handshake! Both i and j proposed each other -> guaranteed symmetric & 100% race-free!
     if (proposals[j] == idx) {
         var my_b = bonds[idx];
         if (my_b.count < MAX_BONDS && !already_bonded(my_b, j)) {

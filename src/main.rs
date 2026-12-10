@@ -13,7 +13,7 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     let mut bench_ticks: Option<u32> = None;
-    let mut initial_cells: u32 = 18_000;
+    let mut initial_cells: u32 = 16_000;
     let mut seed: u64 = 42;
     let mut screenshot_path: Option<String> = None;
     let mut closeup_path: Option<String> = None;
@@ -107,16 +107,10 @@ fn run_headless_bench(
 
     let mut sim = Simulation::new(&device, &queue, initial_cells, seed);
     let s0 = sim.read_stats(&device, &queue, true);
+    let initial_mass = s0.total_mass;
     println!(
-        "Tick     0 | cells={:6} | multi={:5.1}% (bonds={:6} core={:5}) | giants={:5} avgR={:.2} | gen={:3} | adh={:.2}",
-        s0.live_count,
-        0.0,
-        s0.total_bonds,
-        s0.multi_core_cells,
-        s0.giant_cells,
-        s0.avg_radius,
-        s0.max_generation,
-        s0.avg_adhesion,
+        "Tick     0 | cells={:6} | multi={:5.1}% | MASS={:9.1} (Bio={:7.1} Org={:7.1} Min={:8.1}) | drift=+0.00%",
+        s0.live_count, 0.0, s0.total_mass, s0.total_biomass, s0.total_organics, s0.total_minerals,
     );
 
     let sample_interval = (ticks / 8).clamp(50, 500);
@@ -132,21 +126,24 @@ fn run_headless_bench(
         } else {
             0.0
         };
+        let drift_pct = ((s.total_mass - initial_mass) / initial_mass.max(1.0)) * 100.0;
         println!(
-            "Tick {:5} | cells={:6} | multi={:5.1}% (bonds={:6} core={:5}) | giants={:5} avgR={:.2} | gen={:3} | P={:.2} C={:.2} M={:.2} S={:.2} adh={:.2}",
+            "Tick {:5} | cells={:6} | multi={:5.1}% (bonds={:5} core={:4} giants={:4}) | MASS={:9.1} (Bio={:7.1} Org={:7.1} Min={:8.1}) | drift={:+.2}% | P={:.2} C={:.2} M={:.2} S={:.2}",
             done,
             s.live_count,
             mpct,
             s.total_bonds,
             s.multi_core_cells,
             s.giant_cells,
-            s.avg_radius,
-            s.max_generation,
+            s.total_mass,
+            s.total_biomass,
+            s.total_organics,
+            s.total_minerals,
+            drift_pct,
             s.avg_photo,
             s.avg_chemo,
             s.avg_motil,
             s.avg_store,
-            s.avg_adhesion,
         );
     }
     device.poll(wgpu::Maintain::Wait);
@@ -170,11 +167,13 @@ fn run_headless_bench(
             let renderer = MicroscopeRenderer::new(&device, &sim, wgpu::TextureFormat::Rgba8Unorm);
 
             if let Some(path) = screenshot_path {
+                // Full zoomed-out shot showing the ENTIRE circular glass Petri dish on the microscope stage!
                 let cam = CameraUniforms {
-                    center: [WORLD_SIZE * 0.5, WORLD_SIZE * 0.5],
+                    center: DISH_CENTER,
                     viewport: [1600.0, 1000.0],
-                    zoom: 0.82,
+                    zoom: 0.45,
                     world_size: WORLD_SIZE,
+                    dish_radius: DISH_RADIUS,
                     time: sim.params.time,
                     lens_mode: 0,
                     field_res: FIELD_RES,
@@ -184,13 +183,12 @@ fn run_headless_bench(
                     glow_intensity: 1.1,
                     show_bonds: 1.1,
                     brush_active: 0.0,
-                    _pad: 0.0,
-                    brush_pos_rad: [0.0; 4],
+                    brush_pos_rad: [0.0, 0.0, 0.0, sim.params.lamp_angle],
                 };
                 renderer
                     .render_to_png(&device, &queue, &sim, &cam, 1600, 1000, &path)
                     .expect("macro screenshot failed");
-                println!("Saved macro microscope render -> {path}");
+                println!("Saved full circular Petri dish render -> {path}");
             }
 
             if let Some(path) = closeup_path {
@@ -199,6 +197,7 @@ fn run_headless_bench(
                     viewport: [1600.0, 1000.0],
                     zoom: 5.8,
                     world_size: WORLD_SIZE,
+                    dish_radius: DISH_RADIUS,
                     time: sim.params.time,
                     lens_mode: 0,
                     field_res: FIELD_RES,
@@ -208,8 +207,7 @@ fn run_headless_bench(
                     glow_intensity: 1.08,
                     show_bonds: 1.15,
                     brush_active: 0.0,
-                    _pad: 0.0,
-                    brush_pos_rad: [0.0; 4],
+                    brush_pos_rad: [0.0, 0.0, 0.0, sim.params.lamp_angle],
                 };
                 renderer
                     .render_to_png(&device, &queue, &sim, &cam, 1600, 1000, &path)

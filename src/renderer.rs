@@ -18,10 +18,11 @@ impl MicroscopeRenderer {
         target_format: wgpu::TextureFormat,
     ) -> Self {
         let init_cam = CameraUniforms {
-            center: [WORLD_SIZE * 0.5, WORLD_SIZE * 0.5],
+            center: DISH_CENTER,
             viewport: [1280.0, 800.0],
-            zoom: 0.85,
+            zoom: 0.42,
             world_size: WORLD_SIZE,
+            dish_radius: DISH_RADIUS,
             time: 0.0,
             lens_mode: 0,
             field_res: FIELD_RES,
@@ -31,8 +32,7 @@ impl MicroscopeRenderer {
             glow_intensity: 1.0,
             show_bonds: 1.0,
             brush_active: 0.0,
-            _pad: 0.0,
-            brush_pos_rad: [0.0; 4],
+            brush_pos_rad: [0.0, 0.0, 0.0, -0.65],
         };
 
         let cam_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

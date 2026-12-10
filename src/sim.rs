@@ -1028,20 +1028,8 @@ impl Simulation {
             if c.alive != 1 {
                 continue;
             }
-            let mut dx = c.pos[0] - world_pos[0];
-            let mut dy = c.pos[1] - world_pos[1];
-            if dx > WORLD_SIZE * 0.5 {
-                dx -= WORLD_SIZE;
-            }
-            if dx < -WORLD_SIZE * 0.5 {
-                dx += WORLD_SIZE;
-            }
-            if dy > WORLD_SIZE * 0.5 {
-                dy -= WORLD_SIZE;
-            }
-            if dy < -WORLD_SIZE * 0.5 {
-                dy += WORLD_SIZE;
-            }
+            let dx = c.pos[0] - world_pos[0];
+            let dy = c.pos[1] - world_pos[1];
             let d2 = dx * dx + dy * dy;
             if d2 < best_d2 {
                 best_d2 = d2;
@@ -1213,16 +1201,19 @@ impl Simulation {
             let angle = rng.gen_range(0.0..std::f32::consts::TAU);
             let init_r = 2.4 + g.morpho_genes[0] * 2.2;
 
+            // Uniform random point strictly inside the circular glass Petri dish
+            let r_dish = (DISH_RADIUS - 28.0) * rng.gen_range(0.0f32..1.0f32).sqrt();
+            let theta_dish = rng.gen_range(0.0..std::f32::consts::TAU);
+            let px = DISH_CENTER[0] + r_dish * theta_dish.cos();
+            let py = DISH_CENTER[1] + r_dish * theta_dish.sin();
+
             genomes[i] = g;
             cells[i] = CellState {
-                pos: [
-                    rng.gen_range(0.0..WORLD_SIZE),
-                    rng.gen_range(0.0..WORLD_SIZE),
-                ],
+                pos: [px, py],
                 vel: [angle.cos() * 2.0, angle.sin() * 2.0],
                 angle,
                 radius: init_r,
-                energy: rng.gen_range(1.0..2.4),
+                energy: rng.gen_range(1.1..2.4),
                 age: rng.gen_range(0.0..12.0),
                 alive: 1,
                 generation: 1,
@@ -1243,25 +1234,31 @@ impl Simulation {
 
     fn generate_initial_fields() -> Vec<[f32; 4]> {
         let mut fields = vec![[0.0f32; 4]; FIELD_CELLS as usize];
-        let tau = std::f32::consts::TAU;
+        let lamp_angle: f32 = -0.65;
+        let lx = lamp_angle.cos();
+        let ly = lamp_angle.sin();
+
         for y in 0..FIELD_RES {
             for x in 0..FIELD_RES {
-                let u = (x as f32 + 0.5) / FIELD_RES as f32;
-                let v = (y as f32 + 0.5) / FIELD_RES as f32;
-                let px = u * tau;
-                let py = v * tau;
-                let w1 = px.sin() * py.cos();
-                let w2 = (px * 2.0 - py).sin() * 0.55;
-                let w3 = (px + py * 2.0).cos() * 0.45;
-                let raw_light = (w1 + w2 + w3) * 0.34 + 0.48;
-                let t = ((raw_light - 0.18) / (0.86 - 0.18)).clamp(0.0, 1.0);
-                let light = t * t * (3.0 - 2.0 * t);
+                let wx = (x as f32 + 0.5) * (WORLD_SIZE / FIELD_RES as f32);
+                let wy = (y as f32 + 0.5) * (WORLD_SIZE / FIELD_RES as f32);
+                let rx = wx - DISH_CENTER[0];
+                let ry = wy - DISH_CENTER[1];
+                if rx * rx + ry * ry > DISH_RADIUS * DISH_RADIUS {
+                    continue;
+                }
 
-                let nutr_patch = ((px * 3.0 + py * 2.0).sin() * (py * 3.0 - px).cos() * 0.5 + 0.5)
-                    * (1.0 - light * 0.4);
-                let nutr = 0.25 + nutr_patch * 0.95;
+                let nx = rx / DISH_RADIUS;
+                let ny = ry / DISH_RADIUS;
+                let proj = nx * lx + ny * ly;
+                let t = ((proj + 0.82) / (0.72 + 0.82)).clamp(0.0, 1.0);
+                let light =
+                    (t * t * (3.0 - 2.0 * t) * 0.92 + 0.08) * (1.0 - (nx * nx + ny * ny) * 0.14);
 
-                fields[(y * FIELD_RES + x) as usize] = [light, nutr, 0.0, 0.0];
+                // Fixed finite conserved initial minerals & organic broth inside the sealed dish
+                let minerals = 0.58;
+                let organics = 0.24;
+                fields[(y * FIELD_RES + x) as usize] = [light, minerals, organics, 0.0];
             }
         }
         fields
