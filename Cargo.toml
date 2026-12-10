@@ -1,0 +1,25 @@
+[package]
+name = "primordial"
+version = "0.1.0"
+edition = "2021"
+description = "GPU-accelerated emergent cellular life simulation with mutable DNA, real thermodynamics, and microscope rendering"
+license = "MIT"
+repository = "https://github.com/NeoLorenzo/Primordial"
+
+[dependencies]
+wgpu = "24"
+winit = "0.30"
+egui = "0.31"
+egui-wgpu = "0.31"
+egui-winit = "0.31"
+bytemuck = { version = "1.21", features = ["derive"] }
+rand = "0.8"
+pollster = "0.4"
+env_logger = "0.11"
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
