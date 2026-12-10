@@ -74,15 +74,15 @@ fn scan_blocks(
     }
 }
 
-var<workgroup> wg_block_scan: array<u32, 64>;
+var<workgroup> wg_block_scan: array<u32, 16>;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(16)
 fn scan_block_sums(@builtin(local_invocation_id) lid_v: vec3<u32>) {
     let lid = lid_v.x;
     wg_block_scan[lid] = grid_block_sums[lid];
     workgroupBarrier();
 
-    for (var offset: u32 = 1u; offset < 64u; offset = offset << 1u) {
+    for (var offset: u32 = 1u; offset < 16u; offset = offset << 1u) {
         var v = wg_block_scan[lid];
         if (lid >= offset) {
             v = v + wg_block_scan[lid - offset];

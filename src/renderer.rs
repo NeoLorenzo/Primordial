@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 pub struct MicroscopeRenderer {
     cam_buf: wgpu::Buffer,
     bg_pipeline: wgpu::RenderPipeline,
+    bond_pipeline: wgpu::RenderPipeline,
     cell_pipeline: wgpu::RenderPipeline,
     bind_groups: [wgpu::BindGroup; 2], // matches sim.ping (0 => *_a, 1 => *_b)
     pub target_format: wgpu::TextureFormat,
@@ -19,16 +20,19 @@ impl MicroscopeRenderer {
         let init_cam = CameraUniforms {
             center: [WORLD_SIZE * 0.5, WORLD_SIZE * 0.5],
             viewport: [1280.0, 800.0],
-            zoom: 0.65,
+            zoom: 0.85,
             world_size: WORLD_SIZE,
             time: 0.0,
             lens_mode: 0,
             field_res: FIELD_RES,
-            selected_cell: u32::MAX,
+            selected_cell: INVALID_CELL,
+            selected_organism: INVALID_CELL,
             show_fields: 1.0,
             glow_intensity: 1.0,
-            brush_pos_rad: [0.0; 3],
+            show_bonds: 1.0,
             brush_active: 0.0,
+            _pad: 0.0,
+            brush_pos_rad: [0.0; 4],
         };
 
         let cam_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -87,6 +91,16 @@ impl MicroscopeRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -111,6 +125,32 @@ impl MicroscopeRenderer {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let bond_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bond_render_pipeline"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_bond"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_bond"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -149,10 +189,11 @@ impl MicroscopeRenderer {
         });
 
         let (cells_a, cells_b) = sim.cells_buffers();
+        let (bonds_a, bonds_b) = sim.bonds_buffers();
         let (fields_a, fields_b) = sim.fields_buffers();
         let genomes = sim.genomes_buffer();
 
-        let make_bg = |fields: &wgpu::Buffer, cells: &wgpu::Buffer| {
+        let make_bg = |fields: &wgpu::Buffer, cells: &wgpu::Buffer, bonds: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bg_render"),
                 layout: &bgl,
@@ -173,15 +214,23 @@ impl MicroscopeRenderer {
                         binding: 3,
                         resource: genomes.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: bonds.as_entire_binding(),
+                    },
                 ],
             })
         };
 
-        let bind_groups = [make_bg(fields_a, cells_a), make_bg(fields_b, cells_b)];
+        let bind_groups = [
+            make_bg(fields_a, cells_a, bonds_a),
+            make_bg(fields_b, cells_b, bonds_b),
+        ];
 
         Self {
             cam_buf,
             bg_pipeline,
+            bond_pipeline,
             cell_pipeline,
             bind_groups,
             target_format,
@@ -220,14 +269,20 @@ impl MicroscopeRenderer {
         });
 
         pass.set_bind_group(0, bg, &[]);
+
+        // 1. Darkfield optical fluid & chemical fields
         pass.set_pipeline(&self.bg_pipeline);
         pass.draw(0..3, 0..1);
 
+        // 2. Procedural organic cells
         pass.set_pipeline(&self.cell_pipeline);
         pass.draw(0..6, 0..MAX_CELLS);
+
+        // 3. Translucent internal vascular bridges & traveling ATP pulses
+        pass.set_pipeline(&self.bond_pipeline);
+        pass.draw(0..6, 0..(MAX_CELLS * MAX_BONDS));
     }
 
-    /// Render the current simulation state offscreen and save as a crisp PNG.
     pub fn render_to_png(
         &self,
         device: &wgpu::Device,
@@ -311,7 +366,8 @@ impl MicroscopeRenderer {
         );
 
         for y in 0..height as usize {
-            let src_row = &data[y * padded_bpr as usize..y * padded_bpr as usize + unpadded_bpr as usize];
+            let src_row =
+                &data[y * padded_bpr as usize..y * padded_bpr as usize + unpadded_bpr as usize];
             let dst_row = &mut rgba[y * unpadded_bpr as usize..(y + 1) * unpadded_bpr as usize];
             if is_bgra {
                 for x in 0..width as usize {

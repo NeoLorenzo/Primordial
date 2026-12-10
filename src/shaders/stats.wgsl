@@ -1,4 +1,4 @@
-// GPU ecosystem stats reduction (runs once per rendered frame into a 64-byte buffer).
+// Phase 2 GPU ecosystem & multicellular telemetry reduction (64 bytes).
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> cells: array<CellState>;
@@ -10,18 +10,18 @@
 fn stats_clear() {
     atomicStore(&stats.live_count, 0u);
     atomicStore(&stats.max_generation, 0u);
+    atomicStore(&stats.bonded_cells, 0u);
+    atomicStore(&stats.total_bonds_x2, 0u);
+    atomicStore(&stats.giant_cells, 0u);
+    atomicStore(&stats.sum_radius_fp, 0u);
     atomicStore(&stats.sum_energy_fp, 0u);
     atomicStore(&stats.sum_photo_fp, 0u);
     atomicStore(&stats.sum_chemo_fp, 0u);
-    atomicStore(&stats.sum_pred_fp, 0u);
-    atomicStore(&stats.sum_armor_fp, 0u);
-    atomicStore(&stats.sum_motility_fp, 0u);
+    atomicStore(&stats.sum_motil_fp, 0u);
+    atomicStore(&stats.sum_store_fp, 0u);
+    atomicStore(&stats.sum_adhesion_fp, 0u);
     atomicStore(&stats.sum_nutrients_fp, 0u);
-    atomicStore(&stats.photo_specialists, 0u);
-    atomicStore(&stats.chemo_specialists, 0u);
-    atomicStore(&stats.pred_specialists, 0u);
-    atomicStore(&stats.armor_specialists, 0u);
-    // births & deaths accumulate across sub-steps and are cleared explicitly after readback
+    atomicStore(&stats.multi_core_cells, 0u);
 }
 
 @compute @workgroup_size(1)
@@ -38,19 +38,29 @@ fn stats_reduce_cells(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (c.alive != 1u) { return; }
 
     let g = genomes[idx];
+    let bcount = (c.state_flags >> 8u) & 15u;
+    let expr = express_phenotype(g, bcount, c.morph.x);
+
     atomicAdd(&stats.live_count, 1u);
     atomicMax(&stats.max_generation, c.generation);
-    atomicAdd(&stats.sum_energy_fp, u32(clamp(c.energy * 64.0, 0.0, 65535.0)));
-    atomicAdd(&stats.sum_photo_fp, u32(clamp(g.traits0.x * 1024.0, 0.0, 1024.0)));
-    atomicAdd(&stats.sum_chemo_fp, u32(clamp(g.traits0.y * 1024.0, 0.0, 1024.0)));
-    atomicAdd(&stats.sum_pred_fp, u32(clamp(g.traits0.z * 1024.0, 0.0, 1024.0)));
-    atomicAdd(&stats.sum_armor_fp, u32(clamp(g.traits0.w * 1024.0, 0.0, 1024.0)));
-    atomicAdd(&stats.sum_motility_fp, u32(clamp(g.traits1.x * 1024.0, 0.0, 1024.0)));
+    if (bcount >= 1u) {
+        atomicAdd(&stats.bonded_cells, 1u);
+        atomicAdd(&stats.total_bonds_x2, bcount);
+    }
+    if (bcount >= 3u) {
+        atomicAdd(&stats.multi_core_cells, 1u);
+    }
+    if (c.radius > 5.2) {
+        atomicAdd(&stats.giant_cells, 1u);
+    }
 
-    if (g.traits0.x > 0.45) { atomicAdd(&stats.photo_specialists, 1u); }
-    if (g.traits0.y > 0.45) { atomicAdd(&stats.chemo_specialists, 1u); }
-    if (g.traits0.z > 0.35) { atomicAdd(&stats.pred_specialists, 1u); }
-    if (g.traits0.w > 0.35) { atomicAdd(&stats.armor_specialists, 1u); }
+    atomicAdd(&stats.sum_radius_fp, u32(clamp(c.radius * 64.0, 0.0, 65535.0)));
+    atomicAdd(&stats.sum_energy_fp, u32(clamp(c.energy * 32.0, 0.0, 65535.0)));
+    atomicAdd(&stats.sum_photo_fp, u32(clamp(expr.x * 1024.0, 0.0, 1024.0)));
+    atomicAdd(&stats.sum_chemo_fp, u32(clamp(expr.y * 1024.0, 0.0, 1024.0)));
+    atomicAdd(&stats.sum_motil_fp, u32(clamp(expr.z * 1024.0, 0.0, 1024.0)));
+    atomicAdd(&stats.sum_store_fp, u32(clamp(expr.w * 1024.0, 0.0, 1024.0)));
+    atomicAdd(&stats.sum_adhesion_fp, u32(clamp(g.morpho_genes.y * 1024.0, 0.0, 1024.0)));
 }
 
 @compute @workgroup_size(16, 16)

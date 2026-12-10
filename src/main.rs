@@ -13,7 +13,7 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     let mut bench_ticks: Option<u32> = None;
-    let mut initial_cells: u32 = 28_000;
+    let mut initial_cells: u32 = 18_000;
     let mut seed: u64 = 42;
     let mut screenshot_path: Option<String> = None;
     let mut closeup_path: Option<String> = None;
@@ -62,11 +62,9 @@ fn main() {
 
     if let Some(ticks) = bench_ticks {
         run_headless_bench(ticks, initial_cells, seed, screenshot_path, closeup_path);
-    } else {
-        if let Err(e) = app::App::new(initial_cells, seed).run() {
-            eprintln!("Primordial error: {e}");
-            std::process::exit(1);
-        }
+    } else if let Err(e) = app::App::new(initial_cells, seed).run() {
+        eprintln!("Primordial error: {e}");
+        std::process::exit(1);
     }
 }
 
@@ -110,16 +108,15 @@ fn run_headless_bench(
     let mut sim = Simulation::new(&device, &queue, initial_cells, seed);
     let s0 = sim.read_stats(&device, &queue, true);
     println!(
-        "Tick     0 | cells={:6} | gen={:3} | avgE={:.2} | nutr={:7.1} | photo={:.2} chemo={:.2} pred={:.2} armor={:.2} mot={:.2}",
+        "Tick     0 | cells={:6} | multi={:5.1}% (bonds={:6} core={:5}) | giants={:5} avgR={:.2} | gen={:3} | adh={:.2}",
         s0.live_count,
+        0.0,
+        s0.total_bonds,
+        s0.multi_core_cells,
+        s0.giant_cells,
+        s0.avg_radius,
         s0.max_generation,
-        s0.avg_energy,
-        s0.total_nutrients,
-        s0.avg_photo,
-        s0.avg_chemo,
-        s0.avg_pred,
-        s0.avg_armor,
-        s0.avg_motility
+        s0.avg_adhesion,
     );
 
     let sample_interval = (ticks / 8).clamp(50, 500);
@@ -130,24 +127,26 @@ fn run_headless_bench(
         sim.step_batch(&device, &queue, step);
         done += step;
         let s = sim.read_stats(&device, &queue, true);
+        let mpct = if s.live_count > 0 {
+            (s.bonded_cells as f32 / s.live_count as f32) * 100.0
+        } else {
+            0.0
+        };
         println!(
-            "Tick {:5} | cells={:6} | gen={:3} | +{:5}/-{:5} | avgE={:.2} | nutr={:7.1} | P={:.2} C={:.2} Pr={:.2} A={:.2} M={:.2} | spec(P:{},C:{},Pr:{},A:{})",
+            "Tick {:5} | cells={:6} | multi={:5.1}% (bonds={:6} core={:5}) | giants={:5} avgR={:.2} | gen={:3} | P={:.2} C={:.2} M={:.2} S={:.2} adh={:.2}",
             done,
             s.live_count,
+            mpct,
+            s.total_bonds,
+            s.multi_core_cells,
+            s.giant_cells,
+            s.avg_radius,
             s.max_generation,
-            s.births,
-            s.deaths,
-            s.avg_energy,
-            s.total_nutrients,
             s.avg_photo,
             s.avg_chemo,
-            s.avg_pred,
-            s.avg_armor,
-            s.avg_motility,
-            s.photo_specialists,
-            s.chemo_specialists,
-            s.pred_specialists,
-            s.armor_specialists,
+            s.avg_motil,
+            s.avg_store,
+            s.avg_adhesion,
         );
     }
     device.poll(wgpu::Maintain::Wait);
@@ -161,55 +160,62 @@ fn run_headless_bench(
         ticks as f64 / elapsed.max(1e-6)
     );
 
-    if screenshot_path.is_some() || closeup_path.is_some() {
-        let renderer = MicroscopeRenderer::new(&device, &sim, wgpu::TextureFormat::Rgba8Unorm);
+    if let Some((pos, count, org_id)) = sim.find_largest_organism_center(&device, &queue) {
+        println!(
+            "Largest multicellular organism: org_id={org_id}, {count} bonded cells at ({:.1}, {:.1})",
+            pos[0], pos[1]
+        );
 
-        if let Some(path) = screenshot_path {
-            let cam = CameraUniforms {
-                center: [WORLD_SIZE * 0.5, WORLD_SIZE * 0.5],
-                viewport: [1600.0, 1000.0],
-                zoom: 0.82,
-                world_size: WORLD_SIZE,
-                time: sim.params.time,
-                lens_mode: 0,
-                field_res: FIELD_RES,
-                selected_cell: u32::MAX,
-                show_fields: 1.0,
-                glow_intensity: 1.1,
-                brush_pos_rad: [0.0; 3],
-                brush_active: 0.0,
-            };
-            renderer
-                .render_to_png(&device, &queue, &sim, &cam, 1600, 1000, &path)
-                .expect("macro screenshot failed");
-            println!("Saved macro microscope render -> {path}");
-        }
+        if screenshot_path.is_some() || closeup_path.is_some() {
+            let renderer = MicroscopeRenderer::new(&device, &sim, wgpu::TextureFormat::Rgba8Unorm);
 
-        if let Some(path) = closeup_path {
-            // Pick a live cell near a busy sunlit/border patch so close-up shows rich action!
-            let focus = sim
-                .pick_nearest_cell(&device, &queue, [WORLD_SIZE * 0.42, WORLD_SIZE * 0.48], 500.0)
-                .map(|(_, c, _)| c.pos)
-                .unwrap_or([WORLD_SIZE * 0.5, WORLD_SIZE * 0.5]);
+            if let Some(path) = screenshot_path {
+                let cam = CameraUniforms {
+                    center: [WORLD_SIZE * 0.5, WORLD_SIZE * 0.5],
+                    viewport: [1600.0, 1000.0],
+                    zoom: 0.82,
+                    world_size: WORLD_SIZE,
+                    time: sim.params.time,
+                    lens_mode: 0,
+                    field_res: FIELD_RES,
+                    selected_cell: INVALID_CELL,
+                    selected_organism: INVALID_CELL,
+                    show_fields: 1.0,
+                    glow_intensity: 1.1,
+                    show_bonds: 1.1,
+                    brush_active: 0.0,
+                    _pad: 0.0,
+                    brush_pos_rad: [0.0; 4],
+                };
+                renderer
+                    .render_to_png(&device, &queue, &sim, &cam, 1600, 1000, &path)
+                    .expect("macro screenshot failed");
+                println!("Saved macro microscope render -> {path}");
+            }
 
-            let cam = CameraUniforms {
-                center: focus,
-                viewport: [1600.0, 1000.0],
-                zoom: 8.5,
-                world_size: WORLD_SIZE,
-                time: sim.params.time,
-                lens_mode: 0,
-                field_res: FIELD_RES,
-                selected_cell: u32::MAX,
-                show_fields: 1.0,
-                glow_intensity: 1.05,
-                brush_pos_rad: [0.0; 3],
-                brush_active: 0.0,
-            };
-            renderer
-                .render_to_png(&device, &queue, &sim, &cam, 1600, 1000, &path)
-                .expect("closeup screenshot failed");
-            println!("Saved close-up microscope render -> {path}");
+            if let Some(path) = closeup_path {
+                let cam = CameraUniforms {
+                    center: pos,
+                    viewport: [1600.0, 1000.0],
+                    zoom: 5.8,
+                    world_size: WORLD_SIZE,
+                    time: sim.params.time,
+                    lens_mode: 0,
+                    field_res: FIELD_RES,
+                    selected_cell: INVALID_CELL,
+                    selected_organism: INVALID_CELL,
+                    show_fields: 1.0,
+                    glow_intensity: 1.08,
+                    show_bonds: 1.15,
+                    brush_active: 0.0,
+                    _pad: 0.0,
+                    brush_pos_rad: [0.0; 4],
+                };
+                renderer
+                    .render_to_png(&device, &queue, &sim, &cam, 1600, 1000, &path)
+                    .expect("closeup screenshot failed");
+                println!("Saved close-up organism render -> {path}");
+            }
         }
     }
 }

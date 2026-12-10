@@ -1,31 +1,28 @@
 # Primordial
 
-A GPU-accelerated 2D emergent cellular life simulation built in **Rust + `wgpu`**.
+A GPU-accelerated 2D emergent cellular life & multicellular morphogenesis simulation built in **Rust + `wgpu`**.
 
-![Close-up Microscope View](docs/closeup.png)
+![Close-up Multicellular Tissue View](docs/closeup.png)
 
-![Macro Ecosystem View](docs/macro.png)
+![Macro Multicellular Ecosystem View](docs/macro.png)
 
-Every agent is a minimal living cell carrying a compact, mutable genome inside a continuous physical and chemical soup. There is no artificial fitness function — survival, metabolism, predation, chemotaxis, phototaxis, and open-ended evolution emerge directly from thermodynamics and physics running 100% on the GPU.
+Every agent is a minimal living cell carrying a compact, mutable genome inside a continuous physical and chemical soup. There is no artificial fitness function and no hardcoded predator-prey game — bigger macro-cells, tissue adhesion, internal vascular ATP sharing, developmental gene differentiation, and multicellular body plans emerge directly from physics and thermodynamics running 100% on the GPU.
 
 ## Performance (RTX 4070 Laptop GPU, Vulkan)
 
-- **30,000 – 64,000 live cells + 512×512 chemical fields:** `1.21 ms/tick` (**826 ticks/sec**)
-- **80,000 – 92,000 live cells + 512×512 chemical fields:** `3.11 ms/tick` (**322 ticks/sec**)
+- **54,000 – 76,000 live cells + 27,000+ active tissue bonds + 512×512 chemical fields:** `3.62 ms/tick` (**276 ticks/sec**)
+- **Single-cell soup baseline (30k–64k cells):** `1.21 ms/tick` (**826 ticks/sec**)
 
-## Architecture (Phase 1 — First Living Soup)
+## Architecture (Phase 2 — Morphogenesis & Multicellularity)
 
 - **100% GPU-Resident Compute Pipeline (`WGSL`):**
-  - Uniform GPU spatial hash grid with parallel counting sort + Blelloch prefix sum for $O(1)$ neighbor queries across 100,000+ cells.
-  - Continuous `512 × 512` double-buffered chemical fields (drifting sunlight pools, dissolved nutrients, pheromones, metabolic waste/toxins).
-  - Race-free GPU free-list allocator for real-time mitosis (cell division with Gaussian DNA mutation) and lysis (death recycling energy back into nutrients).
-  - Zero CPU↔GPU copies per frame: simulation storage buffers bind straight into the microscope renderer.
-- **Mutable Genome & Sensor-Motor Micro-Brain:**
-  - Normalized metabolic budget: *Photosynthesis*, *Chemotrophy (Scavenging)*, *Predation*, and *Membrane Armor*.
-  - Evolvable morphology & life-history traits: *Motility*, *Division Threshold*, *Mutation Rate*, and *Kin Signature*.
-  - Gradient-sensing reflex weights for light, nutrients, pheromones, and neighbors.
+  - Uniform GPU spatial hash grid (`64 × 64` buckets, parallel counting sort + prefix sum) for $O(1)$ soft-body collisions and kin sensing across up to **131,072 cells**.
+  - **Fixed-stride GPU Tissue Bond Graph** (up to 6 flexible spring-damper bonds per cell) with clonal parent-daughter adhesion at mitosis, race-free mutual-handshake kin cross-linking (forming closed rings, rosettes, and epithelial sheets), and mutated dispersal spore budding.
+  - **Gap-Junction Vascular ATP Sharing:** Bonded cells pipe energy down concentration gradients across tissue bridges, enabling true division of labor between harvesting, swimming, and core storage cells.
+  - **Developmental Gene Regulation & Morphogens:** Every cell in a multicellular body shares the exact same DNA and dynamically expresses its role (*Photosynthesis*, *Chemotrophy*, *Cilia/Motility*, *Core Storage / Cell Wall*) from its local bond topology and internal morphogen gradient.
+  - **Kleiber-Law Size Scaling:** Genomes evolve cell size from tiny agile spores (`r ≈ 2.0`) up to giant energy-storing macro/stem cells (`r ≈ 9.5+`).
 - **Darkfield / Fluorescence Microscope Renderer:**
-  - Procedural organic membranes with Fresnel rim illumination, pulsing nuclei/organelles, swimming flagellum shimmer, caustic light pools, and interactive `egui` microscope controls.
+  - Procedural organic membranes with Fresnel rim lighting, pulsing nuclei & vacuoles, undulating flagella on exposed swimmers, and luminous cytoplasmic bridges with animated ATP pulses flowing along the vascular network.
 
 ## Running
 
@@ -34,25 +31,24 @@ cargo run --release
 ```
 
 ### Controls
-- **Drag (Left Mouse):** Pan microscope slide
-- **Scroll Wheel:** Smooth zoom (macro ecosystem down to a single cell)
-- **Click Cell:** Inspect live DNA, energy, and lineage (double-click or toggle Follow to track)
-- **Right Mouse Drag:** Paint dissolved nutrients / spawn soup (configurable brush in HUD)
-- **Space:** Pause / Resume
-- **1–4:** Switch microscope lens (*Microscope*, *Chemical Soup*, *Niche/Diet*, *Energy*)
+- **Left-Mouse Drag:** Pan microscope slide
+- **Scroll Wheel:** Smooth zoom (macro reef down to a single nucleus & cytoplasmic bridge)
+- **Click Cell:** Inspect live gene-regulated role, body-plan DNA, and highlight the entire multicellular organism
+- **🔬 Find Biggest Organism:** Jump straight to the largest emergent multicellular structure currently alive
+- **Right-Mouse Drag:** Petri brush (*Nutrients*, *Toxin*, *Light Pulse*, *Purify*)
+- **Space:** Pause / Resume · **1–4:** Switch microscope lens (*Microscope*, *Soup*, *Roles*, *ATP Flow*) · **H:** Toggle HUD
 
 ### Headless GPU Benchmark & Snapshot Mode
 
 ```bash
-# Run 2,000 GPU ticks and save macro + close-up microscope renders
-cargo run --release -- --bench 2000 --screenshot macro.png --closeup closeup.png
+cargo run --release -- --bench 3000 --initial 18000 --screenshot docs/macro.png --closeup docs/closeup.png
 ```
 
 ## Roadmap
 
-- **Phase 1 (Current):** GPU spatial-hashed protocells, chemical fields, strict metabolism, mutable DNA, mitosis/lysis, darkfield microscope renderer.
-- **Phase 2:** Cell-to-cell adhesion bonds, energy sharing across linked cells, gene-regulated multicellular differentiation, and contractile tissue.
-- **Phase 3:** Deeper layered chemistry ($O_2 / CO_2$, osmosis, cell walls), environmental cycles, horizontal gene transfer, and phylogenetic trees.
+- **Phase 1 (Done):** GPU spatial-hashed protocells, chemical fields, strict metabolism, mutable DNA, darkfield microscope renderer.
+- **Phase 2 (Current):** Tissue bonds, kin cross-linking, vascular ATP sharing, morphogen signaling, developmental gene differentiation, giant macro-cells, and spore budding.
+- **Phase 3 (Next):** Contractile muscle/wave actuation across tissue, layered chemistry ($O_2 / CO_2$, osmosis), environmental cycles, and phylogenetic lineage trees.
 
 ## License
 

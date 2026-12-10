@@ -1,14 +1,16 @@
 use bytemuck::{Pod, Zeroable};
 
 pub const MAX_CELLS: u32 = 131_072; // 128K cells
+pub const MAX_BONDS: u32 = 6; // up to 6 tissue bonds per cell
+pub const INVALID_CELL: u32 = u32::MAX;
 pub const WORLD_SIZE: f32 = 2048.0;
 pub const FIELD_RES: u32 = 512;
 pub const FIELD_CELLS: u32 = FIELD_RES * FIELD_RES;
-pub const GRID_DIM: u32 = 128; // 16x16 world units per spatial bucket
-pub const GRID_CELLS: u32 = GRID_DIM * GRID_DIM; // 16,384 buckets
-pub const GRID_BLOCKS: u32 = GRID_CELLS / 256; // 64 blocks
+pub const GRID_DIM: u32 = 64; // 32x32 world units per bucket (supports giant cells up to r=10+)
+pub const GRID_CELLS: u32 = GRID_DIM * GRID_DIM; // 4,096 buckets
+pub const GRID_BLOCKS: u32 = GRID_CELLS / 256; // 16 blocks
 
-/// Hot per-cell physical & visual state (64 bytes, 16-byte aligned).
+/// Hot per-cell physical, morphogenetic & visual state (80 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct CellState {
@@ -18,32 +20,66 @@ pub struct CellState {
     pub radius: f32,
     pub energy: f32,
     pub age: f32,
-    pub alive: u32, // 0 = dead/free, 1 = alive, 2 = dying (pending reclaim)
-    pub generation: u32,
-    pub species_id: u32,
-    pub state_flags: u32,
-    pub color_tint: [f32; 4], // rgb = metabolic color, a = organelle glow / activity
+
+    pub alive: u32,       // 0 = dead/free, 1 = alive, 2 = dying (pending reclaim)
+    pub generation: u32,  // evolutionary generation
+    pub organism_id: u32, // shared across all bonded cells of one multicellular organism
+    pub state_flags: u32, // low bits = flags, bits [8..12] = active bond_count
+
+    /// Morphogens & live tissue telemetry:
+    /// [morph_a (polarity), morph_b (core/edge), net_energy_flow, expressed_motility]
+    pub morph: [f32; 4],
+    /// Live expressed color [r, g, b] + metabolic activity [a]
+    pub color_tint: [f32; 4],
 }
 
-/// Compact mutable genome per cell (96 bytes, 16-byte aligned).
+/// Compact Phase 2 mutable morphogenesis genome (112 bytes = 7 x vec4, 16-byte aligned).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct Genome {
-    /// Normalized metabolic budget: [photo, chemo, pred, armor] (sums to 1.0)
-    pub traits0: [f32; 4],
-    /// Life history & morphology: [motility, split_threshold_norm, mutation_rate, kin_marker]
-    pub traits1: [f32; 4],
-    /// Steering weights: [light_side, nutr_side, pher_side, neighbor_side]
+    /// Baseline metabolic & functional expression before gene regulation:
+    /// [photo, chemo, motility, structural_storage]
+    pub base_metab: [f32; 4],
+    /// Edge-vs-core gene regulation weights (responds to bond_count):
+    /// [d_photo, d_chemo, d_motility, d_storage]
+    pub reg_edge: [f32; 4],
+    /// Head-to-tail morphogen A regulation weights:
+    /// [d_photo, d_chemo, d_motility, d_storage]
+    pub reg_morph: [f32; 4],
+    /// Body-plan & size genes:
+    /// [max_size_norm, adhesion_prob, max_bonds_norm, split_angle]
+    pub morpho_genes: [f32; 4],
+    /// Tissue mechanics & spore budding:
+    /// [bond_stiffness, crosslink_drive, vascular_share, spore_threshold]
+    pub tissue_genes: [f32; 4],
+    /// Sensor-motor & collective alignment steering:
+    /// [light_side, nutr_side, pher_side, neighbor_align]
     pub steer_w: [f32; 4],
-    /// Thrust weights: [light_fwd, nutr_fwd, energy_norm, bias]
-    pub thrust_w: [f32; 4],
-    /// Secretion weights: [pher_on_energy, pher_on_crowd, toxin_rate, pher_bias]
-    pub secret_w: [f32; 4],
-    /// Extra morphology/behavior: [split_angle_bias, elasticity, pulse_freq, prey_seek]
-    pub extra_w: [f32; 4],
+    /// Thrust, evolution & morphogen asymmetry:
+    /// [thrust_light, thrust_nutr, mutation_rate, morph_polarity]
+    pub behavior_w: [f32; 4],
 }
 
-/// Simulation parameters uploaded once per sub-step (128 bytes, 16-byte aligned).
+/// Fixed-stride per-cell tissue bond list (32 bytes, 16-byte aligned).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct BondList {
+    pub peers: [u32; 6],
+    pub count: u32,
+    pub _pad: u32,
+}
+
+impl Default for BondList {
+    fn default() -> Self {
+        Self {
+            peers: [INVALID_CELL; 6],
+            count: 0,
+            _pad: 0,
+        }
+    }
+}
+
+/// Simulation parameters uploaded per sub-step (128 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct SimParams {
@@ -63,16 +99,17 @@ pub struct SimParams {
     pub fluid_drag: f32,
 
     pub basal_cost: f32,
-    pub predation_rate: f32,
+    pub bond_stiffness_scale: f32,
     pub diffusion_rate: f32,
     pub toxin_potency: f32,
 
     /// Interactive brush: [world_x, world_y, radius, strength]
     pub brush_pos_rad_str: [f32; 4],
-    /// Brush mode: 0 = off, 1 = nutrients, 2 = toxin, 3 = light pulse, 4 = clear
+    /// Brush mode: 0 = off, 1 = nutrients, 2 = toxin, 3 = light pulse, 4 = purify
     pub brush_mode: u32,
-    pub selected_cell: u32, // u32::MAX if none
-    pub _pad1: [u32; 2],
+    pub selected_cell: u32,
+    pub selected_organism: u32,
+    pub _pad1: u32,
 }
 
 impl Default for SimParams {
@@ -89,20 +126,21 @@ impl Default for SimParams {
             light_intensity: 1.0,
             nutrient_inflow: 1.0,
             mutation_scale: 1.0,
-            fluid_drag: 2.6,
-            basal_cost: 0.0024,
-            predation_rate: 0.048,
+            fluid_drag: 2.8,
+            basal_cost: 0.0031,
+            bond_stiffness_scale: 1.0,
             diffusion_rate: 0.14,
-            toxin_potency: 0.012,
+            toxin_potency: 0.011,
             brush_pos_rad_str: [0.0; 4],
             brush_mode: 0,
-            selected_cell: u32::MAX,
-            _pad1: [0; 2],
+            selected_cell: INVALID_CELL,
+            selected_organism: INVALID_CELL,
+            _pad1: 0,
         }
     }
 }
 
-/// GPU-reduced per-frame ecosystem statistics (64 bytes).
+/// GPU-reduced per-frame ecosystem & multicellular telemetry (64 bytes).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct StatsGpu {
@@ -110,18 +148,21 @@ pub struct StatsGpu {
     pub max_generation: u32,
     pub births: u32,
     pub deaths: u32,
-    pub sum_energy_fp: u32,     // scaled by 64
-    pub sum_photo_fp: u32,      // scaled by 1024
-    pub sum_chemo_fp: u32,      // scaled by 1024
-    pub sum_pred_fp: u32,       // scaled by 1024
-    pub sum_armor_fp: u32,      // scaled by 1024
-    pub sum_motility_fp: u32,   // scaled by 1024
-    pub sum_nutrients_fp: u32,  // scaled by 64
-    pub photo_specialists: u32, // photo > 0.45
-    pub chemo_specialists: u32, // chemo > 0.45
-    pub pred_specialists: u32,  // pred > 0.35
-    pub armor_specialists: u32, // armor > 0.35
-    pub _pad: u32,
+
+    pub bonded_cells: u32,    // cells with >= 1 active tissue bond
+    pub total_bonds_x2: u32,  // sum of bond_count across all live cells (2 * edges)
+    pub giant_cells: u32,     // cells with radius > 5.2
+    pub sum_radius_fp: u32,   // sum(radius * 64)
+
+    pub sum_energy_fp: u32,   // sum(energy * 32)
+    pub sum_photo_fp: u32,    // sum(expressed photo * 1024)
+    pub sum_chemo_fp: u32,    // sum(expressed chemo * 1024)
+    pub sum_motil_fp: u32,    // sum(expressed motility * 1024)
+
+    pub sum_store_fp: u32,    // sum(expressed storage/wall * 1024)
+    pub sum_adhesion_fp: u32, // sum(adhesion_prob * 1024)
+    pub sum_nutrients_fp: u32,
+    pub multi_core_cells: u32, // cells with >= 3 bonds (true interior/branching tissue!)
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -130,72 +171,109 @@ pub struct SimStats {
     pub max_generation: u32,
     pub births: u32,
     pub deaths: u32,
+    pub bonded_cells: u32,
+    pub total_bonds: u32,
+    pub giant_cells: u32,
+    pub multi_core_cells: u32,
+    pub avg_radius: f32,
     pub avg_energy: f32,
     pub total_nutrients: f32,
     pub avg_photo: f32,
     pub avg_chemo: f32,
-    pub avg_pred: f32,
-    pub avg_armor: f32,
-    pub avg_motility: f32,
-    pub photo_specialists: u32,
-    pub chemo_specialists: u32,
-    pub pred_specialists: u32,
-    pub armor_specialists: u32,
+    pub avg_motil: f32,
+    pub avg_store: f32,
+    pub avg_adhesion: f32,
 }
 
 impl From<StatsGpu> for SimStats {
     fn from(g: StatsGpu) -> Self {
         let n = g.live_count.max(1) as f32;
-        let total_cell_energy = g.sum_energy_fp as f32 / 64.0;
         Self {
             live_count: g.live_count,
             max_generation: g.max_generation,
             births: g.births,
             deaths: g.deaths,
-            avg_energy: total_cell_energy / n,
+            bonded_cells: g.bonded_cells,
+            total_bonds: g.total_bonds_x2 / 2,
+            giant_cells: g.giant_cells,
+            multi_core_cells: g.multi_core_cells,
+            avg_radius: (g.sum_radius_fp as f32 / 64.0) / n,
+            avg_energy: (g.sum_energy_fp as f32 / 32.0) / n,
             total_nutrients: g.sum_nutrients_fp as f32 / 64.0,
             avg_photo: (g.sum_photo_fp as f32 / 1024.0) / n,
             avg_chemo: (g.sum_chemo_fp as f32 / 1024.0) / n,
-            avg_pred: (g.sum_pred_fp as f32 / 1024.0) / n,
-            avg_armor: (g.sum_armor_fp as f32 / 1024.0) / n,
-            avg_motility: (g.sum_motility_fp as f32 / 1024.0) / n,
-            photo_specialists: g.photo_specialists,
-            chemo_specialists: g.chemo_specialists,
-            pred_specialists: g.pred_specialists,
-            armor_specialists: g.armor_specialists,
+            avg_motil: (g.sum_motil_fp as f32 / 1024.0) / n,
+            avg_store: (g.sum_store_fp as f32 / 1024.0) / n,
+            avg_adhesion: (g.sum_adhesion_fp as f32 / 1024.0) / n,
         }
     }
 }
 
-/// Camera and render settings uniform (64 bytes).
+/// Live summary of an entire clicked multicellular organism.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct OrganismInfo {
+    pub organism_id: u32,
+    pub cell_count: u32,
+    pub total_energy: f32,
+    pub max_radius: f32,
+    pub avg_bonds: f32,
+    pub photo_cells: u32,
+    pub chemo_cells: u32,
+    pub motile_cells: u32,
+    pub core_storage_cells: u32,
+}
+
+/// Camera and render settings uniform (80 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct CameraUniforms {
-    pub center: [f32; 2],     // world coordinates at screen center
-    pub viewport: [f32; 2],   // screen pixels [width, height]
-    pub zoom: f32,            // pixels per world unit
+    pub center: [f32; 2],
+    pub viewport: [f32; 2],
+    pub zoom: f32,
     pub world_size: f32,
     pub time: f32,
-    pub lens_mode: u32,       // 0=Microscope, 1=Chemical Soup, 2=Niche/Diet, 3=Energy
+    pub lens_mode: u32, // 0=Microscope, 1=Chemical Soup, 2=Cell Roles, 3=Energy & Vascular Flow
     pub field_res: u32,
     pub selected_cell: u32,
+    pub selected_organism: u32,
     pub show_fields: f32,
     pub glow_intensity: f32,
-    pub brush_pos_rad: [f32; 3],
+    pub show_bonds: f32,
     pub brush_active: f32,
+    pub _pad: f32,
+    pub brush_pos_rad: [f32; 4],
 }
 
-/// Compute initial visual tint from a cell's metabolic genome.
-pub fn genome_color_tint(g: &Genome) -> [f32; 4] {
-    let photo = g.traits0[0];
-    let chemo = g.traits0[1];
-    let pred = g.traits0[2];
-    let armor = g.traits0[3];
+/// Compute live expressed phenotype [photo, chemo, motility, storage] on CPU (mirrors WGSL).
+pub fn express_phenotype(g: &Genome, bond_count: u32, morph_a: f32) -> [f32; 4] {
+    // edge_sig: +1 on solitary/tip cells, -1 on dense interior core cells
+    let edge_sig = 1.0 - (bond_count as f32) * 0.45;
+    let morph_sig = (morph_a - 0.5) * 2.0;
 
-    // Luminous biological microscope palette:
-    // Photo = emerald-cyan, Chemo = warm amber-gold, Pred = electric coral-magenta, Armor = ice sapphire
-    let r = (0.12 * photo + 0.96 * chemo + 1.00 * pred + 0.56 * armor).clamp(0.05, 1.0);
-    let gr = (0.94 * photo + 0.72 * chemo + 0.20 * pred + 0.80 * armor).clamp(0.05, 1.0);
-    let b = (0.58 * photo + 0.18 * chemo + 0.56 * pred + 1.00 * armor).clamp(0.05, 1.0);
-    [r, gr, b, 0.5]
+    let mut e = [0.0f32; 4];
+    let mut sum = 0.0f32;
+    for k in 0..4 {
+        let v = (g.base_metab[k] + g.reg_edge[k] * edge_sig * 0.55 + g.reg_morph[k] * morph_sig * 0.45)
+            .max(0.02);
+        e[k] = v;
+        sum += v;
+    }
+    for v in &mut e {
+        *v /= sum.max(0.001);
+    }
+    e
+}
+
+/// Map expressed cellular role [photo, chemo, motility, storage] to darkfield microscope color.
+pub fn expressed_color(expr: [f32; 4], activity: f32) -> [f32; 4] {
+    let photo = expr[0];
+    let chemo = expr[1];
+    let motil = expr[2];
+    let store = expr[3];
+
+    // Emerald chlorophyll (Photo) + Warm amber (Chemo) + Electric cyan (Cilia/Motile) + Luminous violet-pearl (Core/Storage)
+    let r = (0.10 * photo + 0.98 * chemo + 0.24 * motil + 0.72 * store).clamp(0.05, 1.0);
+    let gr = (0.94 * photo + 0.68 * chemo + 0.88 * motil + 0.46 * store).clamp(0.05, 1.0);
+    let b = (0.52 * photo + 0.16 * chemo + 1.00 * motil + 0.98 * store).clamp(0.05, 1.0);
+    [r, gr, b, activity.clamp(0.0, 1.0)]
 }
